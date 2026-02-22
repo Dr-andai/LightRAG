@@ -1,0 +1,21 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets — never commit
+.env
+prompt.md
+
+# LightRAG graph/vector store (large, regeneratable from source docs)
+lightrag_cache/
+
+# Data files (may be licensed/sensitive)
+data/*.pdf
+data/*.csv

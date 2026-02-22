@@ -1,0 +1,219 @@
+================================================================================
+  POLICY-AWARE INDICATOR DEEP DIVE TOOL
+  Brain Capital Enablers — Architecture & Workflow
+================================================================================
+
+
+THE PROBLEM
+--------------------------------------------------------------------------------
+
+Education policymakers work with two types of information that live in separate
+silos and are rarely connected in a structured way:
+
+  1. QUANTITATIVE DATA
+     Time-series CSV files showing government expenditure on education as a
+     percentage of GDP across countries and years. These tell you the WHAT —
+     which countries spend more or less, and how that has changed over time.
+
+  2. QUALITATIVE POLICY NARRATIVE
+     Dense PDF reports (e.g. OECD Education Policy Outlook 2025) describing
+     WHY countries spend what they do, what policy interventions are in place,
+     what goals have been set, and what outcomes have been observed.
+
+The gap: a data analyst can see that Finland spends 5.5% of GDP on education,
+but they cannot easily find — without reading hundreds of pages — what specific
+policies drove that figure, what Finland's stated targets are, or how their
+approach compares to countries with similar spending levels.
+
+Bridging this gap manually requires hours of cross-referencing. Doing it at
+scale across 30–40 OECD countries is impractical.
+
+
+THE ARCHITECTURE
+--------------------------------------------------------------------------------
+
+The tool uses LightRAG, a Retrieval-Augmented Generation (RAG) framework that
+combines two retrieval strategies:
+
+  KNOWLEDGE GRAPH (graph-based retrieval)
+  ├── Entities: countries, policies, initiatives, funding targets, actors,
+  │   goals, outcomes — extracted from the PDF by the LLM
+  ├── Relations: edges connecting entities (e.g. "Finland → IMPLEMENTS →
+  │   Early Childhood Reform", "OECD → RECOMMENDS → 5% GDP target")
+  └── Stored as: NetworkX GraphML file (persisted to disk)
+
+  VECTOR STORE (semantic retrieval)
+  ├── Chunks: overlapping text segments (~1200 tokens each) from the PDF
+  ├── Embeddings: 384-dimensional vectors from BAAI/bge-small-en-v1.5
+  │   running locally (no API, no cost, ~90 MB one-time download)
+  └── Stored as: NanoVectorDB (file-backed)
+
+  HYBRID QUERY
+  └── Combines graph neighbourhood traversal (local/global context) with
+      vector cosine search to produce richer, more grounded answers than
+      either approach alone.
+
+Component stack:
+
+  Layer               Tool / Service              Role
+  ──────────────────  ──────────────────────────  ──────────────────────────────
+  LLM (generation)    DeepSeek v3.2               Entity extraction + synthesis
+  LLM provider        Novita AI (OpenAI-compat.)  API gateway for DeepSeek
+  Embeddings          BAAI/bge-small-en-v1.5      Local semantic search vectors
+  RAG framework       LightRAG-HKU                Graph + vector hybrid RAG
+  PDF extraction      pdfplumber                  Text + table extraction
+  Data processing     pandas                      CSV loading and reshaping
+  Frontend            Streamlit                   Browser UI + file upload
+  Graph storage       NetworkX (GraphML)          Knowledge graph on disk
+  Vector storage      NanoVectorDB                Chunk embeddings on disk
+
+
+THE WORKFLOW
+--------------------------------------------------------------------------------
+
+PHASE 1 — DOCUMENT INGESTION  (one-time, ~5–15 min for a full OECD report)
+
+  User uploads:
+    ├── oecd_education_policy_outlook_2025.pdf
+    └── education_spending_gdp.csv
+
+  Step 1: PDF Extraction
+    pdfplumber reads the PDF page by page.
+    Body text is extracted with layout preservation.
+    Tables are detected and converted to Markdown pipe format so the LLM
+    can parse country-spending-year associations from them.
+    Output: a single text string (~500,000+ characters for a 200-page report)
+
+  Step 2: CSV Summarisation
+    pandas loads the CSV and detects the format (wide or long).
+    Each country's spending values across years are serialised to text:
+      "Finland: 2015: 6.21%, 2016: 6.10%, ..., 2022: 5.48%"
+    This summary is prepended to the PDF text so the knowledge graph can
+    link numerical values directly to country entities.
+
+  Step 3: LightRAG Ingestion
+    The combined text is split into overlapping chunks (~1200 tokens, 100
+    token overlap).
+
+    For each chunk, LightRAG makes two calls:
+
+      a) EMBEDDING CALL (local, free)
+         bge-small-en-v1.5 produces a 384-dim vector for the chunk.
+         Stored in NanoVectorDB for semantic retrieval.
+
+      b) LLM CALL (DeepSeek via Novita AI)
+         DeepSeek reads the chunk and extracts:
+           - Named entities (countries, policies, organisations, targets)
+           - Relations between entities
+         These are merged into the growing knowledge graph.
+
+    Result after ingestion:
+      - ~531 DeepSeek API calls made
+      - 4,751 entity nodes in the knowledge graph
+      - 4,198 relation edges
+      - All cached to disk — subsequent runs skip API calls for seen chunks
+
+
+PHASE 2 — ANALYSIS GENERATION  (~30–90 seconds)
+
+  The user clicks "Generate All Outputs". Three queries run concurrently,
+  each using LightRAG's hybrid mode (graph + vector):
+
+  OUTPUT A — Executive Brief
+    Query mode: hybrid
+    Prompt instructs DeepSeek to write a 3–4 paragraph narrative for a
+    senior policymaker, grounded in retrieved graph nodes and text chunks,
+    with citations to specific report sections.
+
+  OUTPUT B — Comparative Policy Table
+    Query mode: global (community summaries across the full graph)
+    Prompt requests a Markdown table: Country | Policy Effort | Goal |
+    Target % | Timeline — extracted directly from the document structure.
+
+  OUTPUT C — Trend Analysis & Recommendations
+    Query mode: hybrid
+    Prompt asks for cross-country spending trends, common policy levers,
+    and numbered actionable recommendations for policymakers.
+    A line chart of spending over time (from the CSV) is rendered above
+    the text for the countries referenced in the output.
+
+
+PHASE 3 — SOURCE VERIFICATION
+
+  After generation, a "Sources & Verification" panel appears:
+
+  COUNTRIES REFERENCED
+    Country names found in the generated outputs are matched against the
+    CSV (exact substring + token-level matching to handle name variants).
+    The panel shows each matched country's actual CSV values so the user
+    can compare quoted figures against the source data directly.
+
+  SOURCE DOCUMENT CHUNKS
+    LightRAG's chunk vector store is queried directly (no LLM involved)
+    for the 10 most relevant text segments from the PDF.
+    Each chunk is shown with its cosine similarity score so the user can
+    verify that the model's claims appear in the actual source document.
+
+
+THE PROBLEM SOLVED
+--------------------------------------------------------------------------------
+
+The tool closes the gap between quantitative indicator data and qualitative
+policy intelligence by:
+
+  1. CONNECTING NUMBERS TO NARRATIVE
+     A country's spending figure (5.5% GDP) is now linked in the knowledge
+     graph to the policies, reforms, and goals described in the report.
+     Queries can traverse from a data point to its policy context and back.
+
+  2. SCALING CROSS-COUNTRY ANALYSIS
+     What would take a researcher hours of cross-referencing is reduced to
+     a 90-second generation step, covering 30–40 countries simultaneously.
+
+  3. GROUNDING OUTPUTS IN SOURCE DOCUMENTS
+     Unlike a plain LLM prompt, LightRAG retrieves specific graph context
+     and document chunks before synthesising. The verification panel lets
+     users confirm that outputs reflect the actual ingested documents, not
+     the model's pre-training knowledge.
+
+  4. STRUCTURED POLICY INTELLIGENCE
+     The three output types serve different audiences:
+       - Executive Brief → for senior decision-makers
+       - Policy Table    → for analysts needing structured comparison
+       - Trend Analysis  → for researchers tracking patterns over time
+
+  5. LOCAL-FIRST, LOW COST
+     Embeddings run entirely on-device. Only LLM calls (entity extraction
+     and synthesis) hit an external API. A full document ingestion costs
+     roughly $0.10–0.50 in DeepSeek API credits at current Novita pricing.
+
+
+================================================================================
+  FILE STRUCTURE
+================================================================================
+
+  LightRAG/
+  ├── main.py                   CLI: ingest / query / generate commands
+  ├── app.py                    Streamlit browser UI
+  ├── config.py                 Centralised settings (loaded from .env)
+  ├── .env                      API keys (not committed to git)
+  ├── .env.example              Template for .env
+  ├── WORKFLOW.txt              This file
+  │
+  ├── ingest/
+  │   ├── pdf_extractor.py      pdfplumber: text + table → string
+  │   └── csv_loader.py         pandas: CSV → text summary + tidy DataFrames
+  │
+  ├── pipeline/
+  │   └── rag_pipeline.py       LightRAG init, ingestion, query, chunk retrieval
+  │
+  ├── synthesis/
+  │   └── outputs.py            Prompt templates + async generation of 3 outputs
+  │
+  ├── data/                     Drop your PDF and CSV here
+  ├── lightrag_cache/           LightRAG graph, vectors, KV stores (auto-generated)
+  └── prompts/
+      └── prompt.md             Original project specification
+
+
+================================================================================

@@ -1,0 +1,6 @@
+[server]
+# Allow uploading large PDFs (up to 500 MB)
+maxUploadSize = 500
+
+[browser]
+gatherUsageStats = false
